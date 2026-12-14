@@ -247,5 +247,3 @@ jobs:
           name: Extraction2D-Android
           path: build/Extraction2D.apk
           if-no-files-found: error
-k
-          if-no-files-found: error
