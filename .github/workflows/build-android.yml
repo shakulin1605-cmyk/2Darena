@@ -4,9 +4,7 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 jobs:
   build:
@@ -16,29 +14,54 @@ jobs:
       image: barichello/godot-ci:4.3
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Fix permissions
+      - name: Prepare environment
         run: |
-          chmod -R u+rwX .
-          mkdir -p .godot/editor build
+          mkdir -p /tmp/godot-home
+          mkdir -p extracted build
+          chmod -R 777 extracted build
+          export HOME=/tmp/godot-home
 
-      - name: Check project files
+      - name: Extract game ZIP
         run: |
-          pwd
-          ls -la
-          test -f project.godot
-          test -f export_presets.cfg
-          echo "Project files found!"
+          ZIP_FILE=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
 
-      - name: Import project
-        run: |
-          godot --headless --editor --path . --quit
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Game ZIP not found!"
+            exit 1
+          fi
 
-      - name: Build APK
+          echo "Found archive: $ZIP_FILE"
+          unzip -o "$ZIP_FILE" -d extracted
+
+          PROJECT_FILE=$(find extracted -name project.godot -print -quit)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: project.godot not found inside ZIP!"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Game project found: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Prepare Godot
         run: |
-          godot --headless --path . --export-debug "Android" build/Extraction2D.apk
+          mkdir -p /tmp/godot-home
+          chmod -R 777 extracted build /tmp/godot-home
+          export HOME=/tmp/godot-home
+          godot --headless --editor --path "$PROJECT_DIR" --quit
+
+      - name: Build Android APK
+        run: |
+          export HOME=/tmp/godot-home
+          godot --headless --path "$PROJECT_DIR" \
+            --export-debug "Android" \
+            build/Extraction2D.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
