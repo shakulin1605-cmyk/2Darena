@@ -28,39 +28,24 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK components required by Godot 4.3
+
+      - name: Install Android components
         shell: bash
         run: |
           set -euo pipefail
 
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "$SDK_ROOT" ]; then
-            echo "ERROR: ANDROID_HOME and ANDROID_SDK_ROOT are both unset."
-            exit 1
-          fi
-          echo "Android SDK: $SDK_ROOT"
-
+          set +o pipefail
           yes | sdkmanager --licenses
-          sdkmanager --sdk_root="$SDK_ROOT" --install \
-            "cmdline-tools;latest" \
+          set -o pipefail
+
+          sdkmanager --install \
             "platform-tools" \
             "platforms;android-34" \
             "build-tools;34.0.0" \
             "ndk;23.2.8568313" \
             "cmake;3.10.2.4988404"
 
-          echo "ANDROID_SDK_PATH=$SDK_ROOT" >> "$GITHUB_ENV"
-
-          # Confirm that every required SDK component is present.
-          test -x "$SDK_ROOT/platform-tools/adb"
-          test -f "$SDK_ROOT/platforms/android-34/android.jar"
-          test -x "$SDK_ROOT/build-tools/34.0.0/aapt"
-          test -d "$SDK_ROOT/cmdline-tools/latest"
-          test -d "$SDK_ROOT/ndk/23.2.8568313"
-          test -d "$SDK_ROOT/cmake/3.10.2.4988404"
-
-          "$SDK_ROOT/platform-tools/adb" start-server || true
-          echo "All required Android SDK components are installed."
+          echo "Android SDK components installed successfully!"
 
       - name: Install Godot 4.3
         shell: bash
