@@ -27,17 +27,43 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: ''
 
-      - name: Install Android SDK components
+      - name: Install Android SDK components required by Godot 4.3
+        shell: bash
         run: |
-          sdkmanager --install \
+          set -euo pipefail
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "ERROR: ANDROID_HOME and ANDROID_SDK_ROOT are both unset."
+            exit 1
+          fi
+          echo "Android SDK: $SDK_ROOT"
+
+          yes | sdkmanager --licenses
+          sdkmanager --sdk_root="$SDK_ROOT" --install \
+            "cmdline-tools;latest" \
             "platform-tools" \
             "platforms;android-34" \
-            "build-tools;34.0.0"
+            "build-tools;34.0.0" \
+            "ndk;23.2.8568313" \
+            "cmake;3.10.2.4988404"
+
+          echo "ANDROID_SDK_PATH=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          # Confirm that every required SDK component is present.
+          test -x "$SDK_ROOT/platform-tools/adb"
+          test -f "$SDK_ROOT/platforms/android-34/android.jar"
+          test -x "$SDK_ROOT/build-tools/34.0.0/aapt"
+          test -d "$SDK_ROOT/cmdline-tools/latest"
+          test -d "$SDK_ROOT/ndk/23.2.8568313"
+          test -d "$SDK_ROOT/cmake/3.10.2.4988404"
+
+          "$SDK_ROOT/platform-tools/adb" start-server || true
+          echo "All required Android SDK components are installed."
 
       - name: Install Godot 4.3
+        shell: bash
         run: |
           set -euo pipefail
           wget -q \
@@ -49,47 +75,60 @@ jobs:
             /usr/local/bin/godot
           godot --version
 
-      - name: Install Godot Android export templates
+      - name: Install Godot 4.3 Android export templates
+        shell: bash
         run: |
           set -euo pipefail
           wget -q \
             https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz \
             -O templates.tpz
-          mkdir -p "$RUNNER_TEMP/godot-templates"
-          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
-          unzip -q templates.tpz -d "$RUNNER_TEMP/godot-templates"
+
+          TEMP_TEMPLATES="$RUNNER_TEMP/godot-templates"
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/4.3.stable"
-          find "$RUNNER_TEMP/godot-templates" -type f \
-            \( -name 'android_debug.apk' -o -name 'android_release.apk' -o -name 'android_source.zip' -o -name 'version.txt' \) \
+          mkdir -p "$TEMP_TEMPLATES" "$TEMPLATE_DIR"
+          unzip -q templates.tpz -d "$TEMP_TEMPLATES"
+
+          find "$TEMP_TEMPLATES" -type f \
+            \( -name 'android_debug.apk' \
+            -o -name 'android_release.apk' \
+            -o -name 'android_source.zip' \
+            -o -name 'version.txt' \) \
             -exec cp {} "$TEMPLATE_DIR/" \;
-          test -f "$TEMPLATE_DIR/android_debug.apk"
-          test -f "$TEMPLATE_DIR/android_release.apk"
-          echo "Godot Android templates installed."
+
+          echo "Installed export templates:"
+          ls -lah "$TEMPLATE_DIR"
+          test -s "$TEMPLATE_DIR/android_debug.apk"
+          test -s "$TEMPLATE_DIR/android_release.apk"
 
       - name: Extract ZIP and locate Godot project
         shell: bash
         run: |
           set -euo pipefail
           ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print | sort | head -n 1)"
+
           if [ -z "$ZIP_FILE" ]; then
             echo "ERROR: No ZIP archive found in repository root."
             ls -lah
             exit 1
           fi
+
           echo "Using archive: $ZIP_FILE"
           rm -rf extracted
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
-          echo "Archive contents (first 200 files):"
+
+          echo "Archive contents:"
           find extracted -maxdepth 8 -type f | head -200
+
           PROJECT_FILE="$(find extracted -type f -name 'project.godot' -print -quit)"
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: project.godot not found inside the ZIP."
             find extracted -maxdepth 10 -print
             exit 1
           fi
+
           PROJECT_DIR="$(dirname "$PROJECT_FILE")"
-          echo "Found project: $PROJECT_DIR"
+          echo "Found Godot project: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Validate Android export preset
@@ -97,29 +136,27 @@ jobs:
         run: |
           set -euo pipefail
           PRESET_FILE="$PROJECT_DIR/export_presets.cfg"
-          if [ ! -f "$PRESET_FILE" ]; then
-            echo "ERROR: export_presets.cfg not found at $PRESET_FILE"
-            exit 1
-          fi
-          PRESET_NAME="$(awk -F'"' '/^name=/ {print $2; exit}' "$PRESET_FILE")"
-          if [ -z "$PRESET_NAME" ]; then
-            echo "ERROR: Could not read export preset name."
-            cat "$PRESET_FILE"
-            exit 1
-          fi
-          if ! grep -q '^platform="Android"' "$PRESET_FILE"; then
-            echo "ERROR: The first export preset is not Android."
-            cat "$PRESET_FILE"
-            exit 1
-          fi
-          echo "Using export preset: $PRESET_NAME"
-          echo "PRESET_NAME=$PRESET_NAME" >> "$GITHUB_ENV"
 
-      - name: Create Android debug keystore and configure Godot SDK paths
+          if [ ! -s "$PRESET_FILE" ]; then
+            echo "ERROR: export_presets.cfg is missing or empty: $PRESET_FILE"
+            exit 1
+          fi
+
+          if ! grep -q '^name="Android"$' "$PRESET_FILE" || \
+             ! grep -q '^platform="Android"$' "$PRESET_FILE"; then
+            echo "ERROR: Android export preset was not found."
+            cat "$PRESET_FILE"
+            exit 1
+          fi
+
+          echo "Android export preset found."
+
+      - name: Create debug keystore and configure Godot editor settings
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android" "$HOME/.config/godot"
+
           keytool -genkeypair -v \
             -keystore "$HOME/.android/debug.keystore" \
             -storepass android \
@@ -129,18 +166,24 @@ jobs:
             -keysize 2048 \
             -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
+
           cat > "$HOME/.config/godot/editor_settings-4.3.tres" <<EOF2
           [gd_resource type="EditorSettings" format=3]
 
           [resource]
           export/android/java_sdk_path = "$JAVA_HOME"
-          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/android_sdk_path = "$ANDROID_SDK_PATH"
+          export/android/debug_keystore = "$HOME/.android/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
           EOF2
+
           echo "Java SDK: $JAVA_HOME"
-          echo "Android SDK: $ANDROID_HOME"
-          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey
+          echo "Android SDK: $ANDROID_SDK_PATH"
+          echo "Debug keystore created."
 
       - name: Import Godot project
+        shell: bash
         run: |
           set -euo pipefail
           godot --headless --editor --path "$PROJECT_DIR" --import --quit
@@ -150,15 +193,22 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/build"
+
           export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/.android/debug.keystore"
           export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
           export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+
           godot --headless --verbose \
             --path "$PROJECT_DIR" \
-            --export-debug "$PRESET_NAME" \
+            --export-debug "Android" \
             "$GITHUB_WORKSPACE/build/Extraction2D.apk"
-          test -s "$GITHUB_WORKSPACE/build/Extraction2D.apk"
-          echo "APK created:"
+
+          if [ ! -s "$GITHUB_WORKSPACE/build/Extraction2D.apk" ]; then
+            echo "ERROR: Godot did not create the APK."
+            exit 1
+          fi
+
+          echo "APK successfully created:"
           ls -lh "$GITHUB_WORKSPACE/build/Extraction2D.apk"
 
       - name: Upload APK artifact
